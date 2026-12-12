@@ -36,7 +36,7 @@ jobs:
       - name: Install NDK 28.2.13676358 & CMake 3.31.6
         run: sdkmanager --install "ndk;28.2.13676358" "cmake;3.31.6"
 
-            - name: Download base_packs
+      - name: Download base_packs
         run: |
           set -e
           URL="https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/base_packs.zip"
