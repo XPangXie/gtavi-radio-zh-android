@@ -32,13 +32,24 @@ enum class MicPolicyOption(val code: Int, val label: String) {
     SAFE_MONO(3, "安全兼容单麦")
 }
 
+/**
+ * 字幕行的新旧顺序。
+ * - [OLDEST_TOP]：从上到下，上旧下新（默认，最早的句子在最上方）
+ * - [NEWEST_TOP]：从下到上，上新下旧（最新的句子在最上方）
+ */
+enum class CueOrder(val label: String) {
+    OLDEST_TOP("从上到下（上旧下新）"),
+    NEWEST_TOP("从下到上（上新下旧）")
+}
+
 data class SubtitleSettings(
     val languageMode: LanguageMode = LanguageMode.BILINGUAL,
     val fontSizeSp: Float = 28f,
     val textColorArgb: Long = 0xFFFFFFFFL,
     val strokeEnabled: Boolean = true,
     val bgOpacity: Float = 0.55f,
-    val verticalPosition: Float = 0.85f,
+    /** 当前字幕行的垂直位置：0f = 屏幕顶部，1f = 屏幕底部；默认 0.4 (40%)。 */
+    val verticalPosition: Float = 0.4f,
     val horizontalMarginDp: Float = 48f,
     val syncOffsetMs: Int = 0,
     val silenceDb: Float = -70f,
@@ -49,7 +60,10 @@ data class SubtitleSettings(
     val enableNpc: Boolean = true,
     val enablePolice: Boolean = false,
     val sensitivityLevel: SensitivityLevel = SensitivityLevel.EXTREME,
-    val micPolicy: MicPolicyOption = MicPolicyOption.AUTO_ADAPTIVE
+    val micPolicy: MicPolicyOption = MicPolicyOption.AUTO_ADAPTIVE,
+    val cueOrder: CueOrder = CueOrder.OLDEST_TOP,
+    /** 开启后只显示已经开始播放过的行，未来行（尚未播放的句子）不展示。 */
+    val hideFutureLines: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -59,7 +73,10 @@ class SettingsRepository(private val context: Context) {
         val TEXT_COLOR = longPreferencesKey("text_color")
         val STROKE_ENABLED = booleanPreferencesKey("stroke_enabled")
         val BG_OPACITY = floatPreferencesKey("bg_opacity")
-        val VERTICAL_POS = floatPreferencesKey("vertical_pos")
+
+        // 新键名：旧键 "vertical_pos" 存储的是从未生效过的旧值（0.85），换键后老用户也能
+        // 直接拿到新的 0.4 默认值，避免旧值在新版本突然生效把字幕顶到屏幕底部。
+        val VERTICAL_POS = floatPreferencesKey("vertical_pos_v2")
         val HORIZONTAL_MARGIN = floatPreferencesKey("horizontal_margin")
         val SYNC_OFFSET_MS = intPreferencesKey("sync_offset_ms")
         val SILENCE_DB = floatPreferencesKey("silence_db")
@@ -71,6 +88,8 @@ class SettingsRepository(private val context: Context) {
         val ENABLE_POLICE = booleanPreferencesKey("enable_police")
         val SENSITIVITY_LEVEL = stringPreferencesKey("sensitivity_level")
         val MIC_POLICY = stringPreferencesKey("mic_policy")
+        val CUE_ORDER = stringPreferencesKey("cue_order")
+        val HIDE_FUTURE_LINES = booleanPreferencesKey("hide_future_lines")
     }
 
     val settingsFlow: Flow<SubtitleSettings> = context.dataStore.data.map { p ->
@@ -82,13 +101,16 @@ class SettingsRepository(private val context: Context) {
         val micPol = runCatching {
             MicPolicyOption.valueOf(p[Keys.MIC_POLICY] ?: MicPolicyOption.AUTO_ADAPTIVE.name)
         }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE)
+        val cueOrd = runCatching {
+            CueOrder.valueOf(p[Keys.CUE_ORDER] ?: CueOrder.OLDEST_TOP.name)
+        }.getOrDefault(CueOrder.OLDEST_TOP)
         SubtitleSettings(
             languageMode = mode,
             fontSizeSp = p[Keys.FONT_SIZE_SP] ?: 28f,
             textColorArgb = p[Keys.TEXT_COLOR] ?: 0xFFFFFFFFL,
             strokeEnabled = p[Keys.STROKE_ENABLED] ?: true,
             bgOpacity = p[Keys.BG_OPACITY] ?: 0.55f,
-            verticalPosition = p[Keys.VERTICAL_POS] ?: 0.85f,
+            verticalPosition = p[Keys.VERTICAL_POS] ?: 0.4f,
             horizontalMarginDp = p[Keys.HORIZONTAL_MARGIN] ?: 48f,
             syncOffsetMs = p[Keys.SYNC_OFFSET_MS] ?: 0,
             silenceDb = p[Keys.SILENCE_DB] ?: -70f,
@@ -99,7 +121,9 @@ class SettingsRepository(private val context: Context) {
             enableNpc = p[Keys.ENABLE_NPC] ?: true,
             enablePolice = p[Keys.ENABLE_POLICE] ?: false,
             sensitivityLevel = sens,
-            micPolicy = micPol
+            micPolicy = micPol,
+            cueOrder = cueOrd,
+            hideFutureLines = p[Keys.HIDE_FUTURE_LINES] ?: false
         )
     }
 
@@ -113,7 +137,7 @@ class SettingsRepository(private val context: Context) {
                 textColorArgb = p[Keys.TEXT_COLOR] ?: 0xFFFFFFFFL,
                 strokeEnabled = p[Keys.STROKE_ENABLED] ?: true,
                 bgOpacity = p[Keys.BG_OPACITY] ?: 0.55f,
-                verticalPosition = p[Keys.VERTICAL_POS] ?: 0.85f,
+                verticalPosition = p[Keys.VERTICAL_POS] ?: 0.4f,
                 horizontalMarginDp = p[Keys.HORIZONTAL_MARGIN] ?: 48f,
                 syncOffsetMs = p[Keys.SYNC_OFFSET_MS] ?: 0,
                 silenceDb = p[Keys.SILENCE_DB] ?: -70f,
@@ -128,7 +152,11 @@ class SettingsRepository(private val context: Context) {
                 }.getOrDefault(SensitivityLevel.EXTREME),
                 micPolicy = runCatching {
                     MicPolicyOption.valueOf(p[Keys.MIC_POLICY] ?: MicPolicyOption.AUTO_ADAPTIVE.name)
-                }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE)
+                }.getOrDefault(MicPolicyOption.AUTO_ADAPTIVE),
+                cueOrder = runCatching {
+                    CueOrder.valueOf(p[Keys.CUE_ORDER] ?: CueOrder.OLDEST_TOP.name)
+                }.getOrDefault(CueOrder.OLDEST_TOP),
+                hideFutureLines = p[Keys.HIDE_FUTURE_LINES] ?: false
             )
             val next = transform(current)
             p[Keys.LANGUAGE_MODE] = next.languageMode.name
@@ -148,6 +176,8 @@ class SettingsRepository(private val context: Context) {
             p[Keys.ENABLE_POLICE] = next.enablePolice
             p[Keys.SENSITIVITY_LEVEL] = next.sensitivityLevel.name
             p[Keys.MIC_POLICY] = next.micPolicy.name
+            p[Keys.CUE_ORDER] = next.cueOrder.name
+            p[Keys.HIDE_FUTURE_LINES] = next.hideFutureLines
         }
     }
 }

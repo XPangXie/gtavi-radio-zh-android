@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gtaviradio.subtitles.audio.EngineState
 import com.gtaviradio.subtitles.audio.SubtitleUiState
+import com.gtaviradio.subtitles.data.CueOrder
 import com.gtaviradio.subtitles.data.LanguageMode
 import com.gtaviradio.subtitles.data.SubtitleCue
 import com.gtaviradio.subtitles.data.SubtitleSettings
@@ -113,6 +114,38 @@ fun SubtitleScreen(
         var userTouchedScroll by remember { mutableStateOf(false) }
         var isDragging by remember { mutableStateOf(false) }
 
+        val cues = uiState.cues
+        val activeCueIndex = uiState.activeCueIndex
+
+        // verticalPosition 表示当前高亮行垂直中心在屏幕上的位置（0f = 顶部，1f = 底部）。
+        // LazyColumn 会把当前行的顶边贴在 contentPadding.top 上，因此上方预留“半个行高”，
+        // 下方再对称预留，这样中间行以及最后几句都能稳定停在设定位置上。
+        val anchorY = screenHeight * settings.verticalPosition
+        val halfActiveBlock = (estimateActiveBlockHeightDp(settings) / 2f).dp
+        // 靠近底部时把锚点往回压一点，避免高亮行（含双语两行）被屏幕下沿裁切
+        val maxTopPadding = (screenHeight - halfActiveBlock * 2f).coerceAtLeast(0.dp)
+        val topPadding = (anchorY - halfActiveBlock).coerceIn(0.dp, maxTopPadding)
+        val bottomPadding = (screenHeight - anchorY - halfActiveBlock).coerceAtLeast(0.dp)
+
+        // “隐藏未来行”只保留已经开播过的行；cueOrder 决定是“上旧下新”还是“上新下旧”。
+        val lastVisibleCueIndex = if (settings.hideFutureLines) {
+            if (activeCueIndex < 0) -1 else activeCueIndex.coerceAtMost(cues.lastIndex)
+        } else {
+            cues.lastIndex
+        }
+        val visibleCueIndices: List<Int> = remember(cues, lastVisibleCueIndex, settings.cueOrder) {
+            if (lastVisibleCueIndex < 0) {
+                emptyList()
+            } else {
+                when (settings.cueOrder) {
+                    CueOrder.OLDEST_TOP -> (0..lastVisibleCueIndex).toList()
+                    CueOrder.NEWEST_TOP -> (lastVisibleCueIndex downTo 0).toList()
+                }
+            }
+        }
+        // 当前行在显示列表里的下标（-1 = 还没到第一句，此时无需滚动）
+        val activeDisplayIndex = if (activeCueIndex >= 0) visibleCueIndices.indexOf(activeCueIndex) else -1
+
         LaunchedEffect(listState.interactionSource) {
             listState.interactionSource.interactions.collect { interaction ->
                 when (interaction) {
@@ -132,18 +165,22 @@ fun SubtitleScreen(
                 // Wait 1 second after finger release & fling settle, then return to current subtitle
                 delay(1000L)
                 userTouchedScroll = false
-                val target = uiState.activeCueIndex.coerceAtLeast(0)
-                if (target < uiState.cues.size) {
-                    listState.animateScrollToItem(target)
+                if (activeDisplayIndex >= 0) {
+                    listState.animateScrollToItem(activeDisplayIndex)
                 }
             }
         }
 
-        LaunchedEffect(uiState.trackN, uiState.activeCueIndex) {
-            if (!userTouchedScroll && uiState.cues.isNotEmpty()) {
-                val target = uiState.activeCueIndex.coerceAtLeast(0)
-                if (target < uiState.cues.size) {
-                    listState.animateScrollToItem(target)
+        // 顺序/隐藏未来行变化时 activeDisplayIndex 随之变化，这里一并作为滚动锚点的 key
+        LaunchedEffect(uiState.trackN, activeDisplayIndex) {
+            if (!userTouchedScroll && activeDisplayIndex >= 0) {
+                val delta = abs(activeDisplayIndex - listState.firstVisibleItemIndex)
+                if (delta <= 3) {
+                    // 逐句推进：平滑滚动
+                    listState.animateScrollToItem(activeDisplayIndex)
+                } else {
+                    // 换曲 / 切换顺序：瞬时定位，避免长距离滚动动画
+                    listState.scrollToItem(activeDisplayIndex)
                 }
             }
         }
@@ -180,19 +217,18 @@ fun SubtitleScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = settings.horizontalMarginDp.dp),
-                contentPadding = PaddingValues(vertical = screenHeight * 0.40f),
+                contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 itemsIndexed(
-                    items = uiState.cues,
-                    key = { idx, cue -> "${uiState.libIndex}_${uiState.trackN}_${idx}_${cue.startSec}" }
-                ) { index, cue ->
-                    val distance = if (uiState.activeCueIndex >= 0) abs(index - uiState.activeCueIndex) else index + 1
-                    val isActive = index == uiState.activeCueIndex
+                    items = visibleCueIndices,
+                    key = { _, cueIndex -> "${uiState.libIndex}_${uiState.trackN}_${cueIndex}_${cues[cueIndex].startSec}" }
+                ) { _, cueIndex ->
+                    val distance = if (activeCueIndex >= 0) abs(cueIndex - activeCueIndex) else cueIndex + 1
                     LyricCueItem(
-                        cue = cue,
-                        isActive = isActive,
+                        cue = cues[cueIndex],
+                        isActive = cueIndex == activeCueIndex,
                         distance = distance,
                         settings = settings
                     )
@@ -257,6 +293,36 @@ fun SubtitleScreen(
     }
 }
 
+/** 激活行文字缩放（与 [LyricCueItem] 保持一致）。 */
+private const val ACTIVE_ITEM_SCALE = 1.08f
+private const val INACTIVE_ITEM_SCALE = 0.78f
+private const val ZH_LINE_HEIGHT_RATIO = 1.28f
+private const val EN_LINE_HEIGHT_RATIO = 0.96f
+private const val EN_FONT_RATIO = 0.72f
+
+/** 激活行的上下内边距合计（10dp * 2），用于估算行高。 */
+private const val ACTIVE_ITEM_VERTICAL_PADDING_DP = 20f
+private const val ZH_EN_GAP_DP = 4f
+
+/**
+ * 估算当前高亮行的高度（dp，不含说话人前缀），用于把这一行的垂直中心对齐到
+ * `settings.verticalPosition`。中英双语的换行高度都按单行估算。
+ */
+private fun estimateActiveBlockHeightDp(settings: SubtitleSettings): Float {
+    val showZh = settings.languageMode != LanguageMode.EN_ONLY
+    val showEn = settings.languageMode != LanguageMode.ZH_ONLY
+    var height = ACTIVE_ITEM_VERTICAL_PADDING_DP
+    if (showZh) {
+        height += settings.fontSizeSp * ACTIVE_ITEM_SCALE * ZH_LINE_HEIGHT_RATIO
+    }
+    if (showEn) {
+        if (showZh) height += ZH_EN_GAP_DP
+        val enFontSize = if (showZh) settings.fontSizeSp * EN_FONT_RATIO else settings.fontSizeSp
+        height += enFontSize * ACTIVE_ITEM_SCALE * EN_LINE_HEIGHT_RATIO
+    }
+    return height
+}
+
 @Composable
 private fun LyricCueItem(
     cue: SubtitleCue,
@@ -277,7 +343,7 @@ private fun LyricCueItem(
         else -> 0.12f
     }
     val animAlpha by animateFloatAsState(targetValue = targetAlpha, animationSpec = tween(220), label = "cueAlpha")
-    val scale = if (isActive) 1.08f else 0.78f
+    val scale = if (isActive) ACTIVE_ITEM_SCALE else INACTIVE_ITEM_SCALE
     val baseColor = Color(settings.textColorArgb)
     val shadow = if (isActive && settings.strokeEnabled) {
         Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 6f)
@@ -310,21 +376,21 @@ private fun LyricCueItem(
                     fontSize = (settings.fontSizeSp * scale).sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                     shadow = shadow,
-                    lineHeight = (settings.fontSizeSp * scale * 1.28f).sp
+                    lineHeight = (settings.fontSizeSp * scale * ZH_LINE_HEIGHT_RATIO).sp
                 ),
                 textAlign = TextAlign.Center
             )
         }
         if (enLine.isNotBlank()) {
-            if (zhLine.isNotBlank()) Spacer(Modifier.height(4.dp))
+            if (zhLine.isNotBlank()) Spacer(Modifier.height(ZH_EN_GAP_DP.dp))
             Text(
                 text = enLine,
                 style = TextStyle(
                     color = baseColor.copy(alpha = if (zhLine.isNotBlank()) 0.80f else 1.0f),
-                    fontSize = ((if (zhLine.isNotBlank()) settings.fontSizeSp * 0.72f else settings.fontSizeSp) * scale).sp,
+                    fontSize = ((if (zhLine.isNotBlank()) settings.fontSizeSp * EN_FONT_RATIO else settings.fontSizeSp) * scale).sp,
                     fontWeight = if (isActive && zhLine.isBlank()) FontWeight.Bold else FontWeight.Normal,
                     shadow = shadow,
-                    lineHeight = (settings.fontSizeSp * scale * 0.96f).sp
+                    lineHeight = (settings.fontSizeSp * scale * EN_LINE_HEIGHT_RATIO).sp
                 ),
                 textAlign = TextAlign.Center
             )
