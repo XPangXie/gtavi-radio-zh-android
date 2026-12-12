@@ -40,13 +40,7 @@ jobs:
         run: |
           set -e
           mkdir -p resources
-          URL=$(curl -sL https://api.github.com/repos/cuicui-V5/gtavi-radio-zh-android/releases/latest \
-            | jq -r '.assets[] | select(.name=="base_packs.zip") | .browser_download_url')
-          if [ -z "$URL" ] || [ "$URL" = "null" ]; then
-            echo "::error::latest release 中找不到 base_packs.zip，请检查 Releases 页面"
-            curl -sL https://api.github.com/repos/cuicui-V5/gtavi-radio-zh-android/releases/latest | jq '.assets[].name'
-            exit 1
-          fi
+          URL="https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/tag/packs-v1.0.0/base_packs.zip"
           echo "Downloading: $URL"
           curl -L -o /tmp/base_packs.zip "$URL"
           unzip -o /tmp/base_packs.zip -d resources
