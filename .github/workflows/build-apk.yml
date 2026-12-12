@@ -70,7 +70,7 @@ jobs:
           echo "---- 关键文件 ----"
           ls -lh resources/apk_assets/packs/radio/fp_index.bin \
                  resources/apk_assets/packs/music/fp_index.bin \
-                 resources/apk_assets/packs/npc/conversations.bin
+                 resources/apk_assets/packs/npc/fp_index.bin
 
       - name: Set up Gradle 8.5
         uses: gradle/actions/setup-gradle@v3
