@@ -26,19 +26,32 @@ jobs:
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
-          # ubuntu-latest 自带 cmdline-tools，但版本目录不一定是 latest，动态找一下
           SDKMANAGER_BIN=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)
           echo "Found sdkmanager: $SDKMANAGER_BIN"
-          echo "SDKMANAGER_DIR=$(dirname "$SDKMANAGER_BIN")" >> $GITHUB_ENV
           echo "$(dirname "$SDKMANAGER_BIN")" >> $GITHUB_PATH
 
       - name: Accept licenses
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
       - name: Install NDK 28.2.13676358 & CMake 3.31.6
+        run: sdkmanager --install "ndk;28.2.13676358" "cmake;3.31.6"
+
+      - name: Download base_packs
         run: |
-          sdkmanager --install "ndk;28.2.13676358" "cmake;3.31.6"
+          set -e
+          mkdir -p resources
+          URL=$(curl -sL https://api.github.com/repos/cuicui-V5/gtavi-radio-zh-android/releases/latest \
+            | jq -r '.assets[] | select(.name=="base_packs.zip") | .browser_download_url')
+          if [ -z "$URL" ] || [ "$URL" = "null" ]; then
+            echo "::error::latest release 中找不到 base_packs.zip，请检查 Releases 页面"
+            curl -sL https://api.github.com/repos/cuicui-V5/gtavi-radio-zh-android/releases/latest | jq '.assets[].name'
+            exit 1
+          fi
+          echo "Downloading: $URL"
+          curl -L -o /tmp/base_packs.zip "$URL"
+          unzip -o /tmp/base_packs.zip -d resources
+          echo "---- resources 目录结构 ----"
+          find resources -type f | head -30
 
       - name: Set up Gradle 8.5
         uses: gradle/actions/setup-gradle@v3
