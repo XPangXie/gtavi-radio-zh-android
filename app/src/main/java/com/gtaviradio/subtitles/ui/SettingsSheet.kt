@@ -152,7 +152,7 @@ fun SettingsSheet(
                 label = "垂直位置（字幕中心 上 → 下）",
                 valueText = "${(settings.verticalPosition * 100).roundToInt()}%",
                 value = settings.verticalPosition,
-                range = 0.15f..0.92f,
+                range = 0.00f..1.00f,
                 onChange = { v -> onUpdate { it.copy(verticalPosition = v) } }
             )
 
