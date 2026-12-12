@@ -36,16 +36,41 @@ jobs:
       - name: Install NDK 28.2.13676358 & CMake 3.31.6
         run: sdkmanager --install "ndk;28.2.13676358" "cmake;3.31.6"
 
-      - name: Download base_packs
+            - name: Download base_packs
         run: |
           set -e
-          mkdir -p resources
           URL="https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/base_packs.zip"
           echo "Downloading: $URL"
-          curl -L -o /tmp/base_packs.zip "$URL"
-          unzip -o /tmp/base_packs.zip -d resources
-          echo "---- resources 目录结构 ----"
-          find resources -type f | head -30
+          curl -fL -o /tmp/base_packs.zip "$URL"
+          echo "---- 下载文件信息 ----"
+          ls -lh /tmp/base_packs.zip
+          file /tmp/base_packs.zip
+
+          rm -rf /tmp/packs_extract
+          mkdir -p /tmp/packs_extract
+          unzip -o /tmp/base_packs.zip -d /tmp/packs_extract
+          echo "---- 解压后目录（前 30 个目录）----"
+          find /tmp/packs_extract -maxdepth 4 -type d | head -30
+
+          RADIO_DIR=$(find /tmp/packs_extract -type d -name radio | head -1)
+          if [ -z "$RADIO_DIR" ]; then
+            echo "::error::解压后找不到 radio 目录"
+            find /tmp/packs_extract -maxdepth 3 | head -50
+            exit 1
+          fi
+          PACK_ROOT=$(dirname "$RADIO_DIR")
+          echo "Detected pack root: $PACK_ROOT"
+
+          mkdir -p resources/apk_assets
+          rm -rf resources/apk_assets/packs
+          mv "$PACK_ROOT" resources/apk_assets/packs
+
+          echo "---- 最终结构 ----"
+          find resources/apk_assets/packs -maxdepth 2 -type f | sort
+          echo "---- 关键文件 ----"
+          ls -lh resources/apk_assets/packs/radio/fp_index.bin \
+                 resources/apk_assets/packs/music/fp_index.bin \
+                 resources/apk_assets/packs/npc/conversations.bin
 
       - name: Set up Gradle 8.5
         uses: gradle/actions/setup-gradle@v3
