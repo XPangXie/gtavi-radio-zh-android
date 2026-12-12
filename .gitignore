@@ -24,3 +24,9 @@ resources/
 dist/
 *.bin
 *.sqlite
+
+# Release signing material must never be committed
+*.jks
+*.keystore
+keystore.properties
+keystore/

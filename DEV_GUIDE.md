@@ -51,6 +51,13 @@ D:\Android\gradle-8.5\bin\gradle.bat assembleDebug assembleRelease --no-daemon
 adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+### 2.4 CI 签名与发布（`.github/workflows/build-apk.yml`）
+- **触发**：push 到 `mychange` / PR → 普通构建（仅 Actions artifact）；push `v*` 标签或手动运行并勾选 `publish_release` → 签名构建并创建/更新 GitHub Release。
+- **签名来源**：4 个仓库 Secret（`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`），运行时解码到 `$RUNNER_TEMP/release.keystore`，`app/build.gradle.kts` 读取 `RELEASE_KEYSTORE_FILE` 等环境变量生成 `release` 签名配置；**四个变量缺失时回退 debug 签名**，本地构建、PR 构建不受影响。
+- **版本号**：发布流程用标签名作 `versionName`（去掉开头的 `v`），并当标签形如 `x.y.z` 时用 `major*10000+minor*100+patch` 推导 `versionCode`（如 `v1.2.3` → `10203`，同一标签可复现）；`app/build.gradle.kts` 通过 `APP_VERSION_NAME` / `APP_VERSION_CODE` 覆盖，普通构建仍使用文件里的默认 `1.1.1` / `3`。
+- **产物**：`GTAVI-Radio-Subtitles-<version>.apk` 及同名 `.sha256`，发布前会用 `apksigner verify` 校验并拒绝 debug 签名。
+- **注意**：历史版本是用 runner 临时生成的 debug keystore 签名的，与正式密钥签名不兼容，老用户升级需要先卸载一次。
+
 ---
 
 ## 3. 二进制数据格式规范
@@ -134,6 +141,10 @@ adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
   - 纯黑背景 `Color.Black`；
   - 居中歌词式 `LazyColumn`（中心放大高亮，前后句淡化）；
   - 仅在真实触摸（`PointerEventPass.Initial` + `DragInteraction`）时唤醒顶部状态栏/设置按钮，3.5 秒无操作渐隐；手动拖拽松手后 1 秒自动滚回当前字幕。
+- **字幕布局与行序（`SubtitleScreen.kt`）**：
+  - `verticalPosition`（默认 `0.4`，即屏幕高度的 40%）决定**当前高亮行垂直中心**的落点：`LazyColumn` 的 `contentPadding` 上下按该比例预留，并各自减去 `estimateActiveBlockHeightDp()` 估算出的半行高，使高亮行不贴边、轨道最后几句（以及隐藏未来行时）也能停在设定位置；
+  - `cueOrder`：`OLDEST_TOP`（默认，从上到下 / 上旧下新）或 `NEWEST_TOP`（从下到上 / 上新下旧）；显示顺序由 `visibleCueIndices` 决定，滚动目标取 `activeCueIndex` 在其中的下标；
+  - `hideFutureLines`（默认关闭）：开启后 `visibleCueIndices` 只保留 `activeCueIndex` 及更早的行，未播放的句子不再渲染。
 - **外部警用包导入（`PolicePackImporter.kt`）**：
   - 使用 `ActivityResultContracts.OpenDocument()` 导入 `police_pack.zip`（PC 端以 `ZIP_STORED` 无压缩打包，手机端流式写入 `packs/police.tmp/` 并原子重命名），支持 `StatFs` 剩余空间检查（`>= 2.24 GiB`）、进度回调及一键卸载。
 - **实时日志排查**：
@@ -149,4 +160,5 @@ adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
 2. **调整抗噪/灵敏度参数**：
    - 常规阈值：`fp_index.hpp` `MatchConfig`（`min_votes`, `margin`, `track_votes`）与 `recognition_session.cpp` 各 Tier 的滤波截止频率/脉冲阈值。
    - 警用阈值：`police_matcher.cpp` 中的 `min_votes=5`、`verify_wvt1` 的 `min_corr / min_ratio` 与 `highpass_650`。
-3. **修改 UI 交互与样式**：所有字幕渲染逻辑集中于 `ui/SubtitleScreen.kt`，设置项持久化集中于 `data/SettingsRepository.kt`。
+3. **修改 UI 交互与样式**：所有字幕渲染逻辑集中于 `ui/SubtitleScreen.kt`，设置项持久化集中于 `data/SettingsRepository.kt`。新增一个显示类设置需要同步改三处：`SubtitleSettings` 字段（含默认值）、`SettingsRepository.Keys` 的读取/写入、`SettingsSheet.kt` 的控件；可参照 `cueOrder`（`CueOrder` 枚举）与 `hideFutureLines`。
+4. **新增字幕布局/行序相关选项**：显示哪几行由 `SubtitleScreen.kt` 中的 `visibleCueIndices` 统一决定（顺序 + 未来行过滤），滚动定位统一使用 `activeDisplayIndex`，避免新增选项时再次出现“设置不生效”的问题。

@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gtaviradio.subtitles.data.CueOrder
 import com.gtaviradio.subtitles.data.ImportProgress
 import com.gtaviradio.subtitles.data.LanguageMode
 import com.gtaviradio.subtitles.data.MicPolicyOption
@@ -148,11 +149,31 @@ fun SettingsSheet(
 
             // Vertical position
             SliderRow(
-                label = "垂直位置 (上 → 下)",
+                label = "垂直位置（字幕中心 上 → 下）",
                 valueText = "${(settings.verticalPosition * 100).roundToInt()}%",
                 value = settings.verticalPosition,
-                range = 0.15f..0.92f,
+                range = 0.00f..1.00f,
                 onChange = { v -> onUpdate { it.copy(verticalPosition = v) } }
+            )
+
+            // Cue order: oldest at top (default) or newest at top
+            SectionLabel("新旧顺序")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                CueOrder.entries.forEach { order ->
+                    FilterChip(
+                        selected = settings.cueOrder == order,
+                        onClick = { onUpdate { it.copy(cueOrder = order) } },
+                        label = { Text(order.label, fontSize = 12.sp) }
+                    )
+                }
+            }
+            ToggleRow(
+                label = "隐藏未来行（尚未播放的句子不显示）",
+                checked = settings.hideFutureLines,
+                onCheckedChange = { c -> onUpdate { it.copy(hideFutureLines = c) } }
             )
 
             // Horizontal margin
