@@ -40,7 +40,7 @@ jobs:
         run: |
           set -e
           mkdir -p resources
-          URL="https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/tag/packs-v1.0.0/base_packs.zip"
+          URL="https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/download/packs-v1.0.0/base_packs.zip"
           echo "Downloading: $URL"
           curl -L -o /tmp/base_packs.zip "$URL"
           unzip -o /tmp/base_packs.zip -d resources
