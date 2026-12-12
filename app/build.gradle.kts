@@ -3,6 +3,34 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// ---------------------------------------------------------------------------
+// 发布签名与版本号（CI 通过环境变量传入，密钥经 Secrets 解码到 runner 临时目录）
+//   RELEASE_KEYSTORE_FILE      keystore 绝对路径
+//   RELEASE_KEYSTORE_PASSWORD  keystore 密码
+//   RELEASE_KEY_ALIAS          key 别名
+//   RELEASE_KEY_PASSWORD       key 密码
+// 四个变量齐全时 release 使用正式签名，否则回退 debug 签名（本地开发 / PR 构建）。
+//   APP_VERSION_NAME          版本名，例如 1.2.0（默认沿用下面 defaultConfig 的值）
+//   APP_VERSION_CODE          versionCode（默认沿用下面 defaultConfig 的值）
+// ---------------------------------------------------------------------------
+val releaseKeystoreFile: File? = System.getenv("RELEASE_KEYSTORE_FILE")
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?.let { file(it) }
+    ?.takeIf { it.isFile }
+
+val releaseKeystorePassword: String? = System.getenv("RELEASE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias: String? = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword: String? = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+
+val hasReleaseSigning: Boolean = releaseKeystoreFile != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
+val appVersionName: String = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1.1"
+val appVersionCode: Int = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 3
+
 android {
     namespace = "com.gtaviradio.subtitles"
     compileSdk = 34
@@ -12,8 +40,8 @@ android {
         applicationId = "com.gtaviradio.subtitles"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         externalNativeBuild {
             cmake {
@@ -26,6 +54,17 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -34,7 +73,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                // 没有正式密钥时沿用原来的 debug 签名，避免产出无法安装的 unsigned APK
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false

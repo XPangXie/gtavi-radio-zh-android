@@ -1,16 +1,44 @@
-name: Build APK
+name: Build APK & Release
 
+# 触发方式：
+# 1) push 到 mychange 分支 / PR          -> 普通构建，产物作为 Actions artifact
+# 2) push 形如 v1.2.0 的 tag             -> 正式签名构建 + 自动创建 GitHub Release
+# 3) workflow_dispatch 勾选 publish_release -> 手动签名构建并发布（需填 release_tag）
 on:
   push:
     branches: [ mychange ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ mychange ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '构建后创建/更新 GitHub Release（需填写 release_tag）'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release 标签，例如 v1.1.2；publish_release=true 时必填'
+        type: string
+        required: false
+      prerelease:
+        description: '标记为预发布 (prerelease)'
+        type: boolean
+        default: false
+
+# 创建 Release 需要写权限；PR 构建不会走到发布步骤
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
+    env:
+      # 只要「推 v* 标签」或「手动触发且勾选发布」，就走签名 + Release 流程
+      IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+      # 标签推送用标签名，手动触发用输入的 tag
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
 
     steps:
       - name: Checkout
@@ -77,7 +105,87 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Build debug & release
+      # ---------------- 以下为「签名发布」专用步骤 ----------------
+
+      - name: Resolve release version
+        id: version
+        if: env.IS_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          if [[ -z "${RELEASE_TAG}" ]]; then
+            echo "::error::publish_release=true 时必须填写 release_tag"
+            exit 1
+          fi
+          VERSION="${RELEASE_TAG#v}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION_NAME=${VERSION}" >> "$GITHUB_ENV"
+          # versionCode 由语义化版本推导（1.2.3 -> 10203）：同一标签可复现，且随版本递增；
+          # 标签不是 x.y.z 时沿用 build.gradle.kts 里的默认 versionCode。
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+            CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+            echo "APP_VERSION_CODE=${CODE}" >> "$GITHUB_ENV"
+            echo "Release version: ${VERSION} (versionCode=${CODE})"
+          else
+            echo "::warning::标签 ${RELEASE_TAG} 不是 x.y.z 形式，versionCode 沿用 build.gradle.kts 默认值"
+            echo "Release version: ${VERSION}"
+          fi
+
+      - name: Decode release keystore
+        if: env.IS_RELEASE == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::缺少 Secret: $name（Settings → Secrets and variables → Actions → New repository secret）"
+              exit 1
+            fi
+          done
+          umask 077
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "RELEASE_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "keystore ready: $(stat -c%s "$RUNNER_TEMP/release.keystore") bytes"
+
+      - name: Build signed release APK
+        if: env.IS_RELEASE == 'true'
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify release APK signature
+        if: env.IS_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK: $APK"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          if "$APKSIGNER" verify --print-certs "$APK" | grep -qi "Android Debug"; then
+            echo "::error::该 APK 仍是 debug 签名，请检查签名 Secrets 是否配置正确"
+            exit 1
+          fi
+
+      - name: Prepare release asset
+        if: env.IS_RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          cp "$APK" "dist/GTAVI-Radio-Subtitles-${APP_VERSION_NAME}.apk"
+          (cd dist && sha256sum "GTAVI-Radio-Subtitles-${APP_VERSION_NAME}.apk" > "GTAVI-Radio-Subtitles-${APP_VERSION_NAME}.apk.sha256")
+          ls -lh dist
+
+      # ---------------- 普通构建 / 手动构建（无正式密钥，走 debug 签名） ----------------
+
+      - name: Build debug & release (no signing secrets)
+        if: env.IS_RELEASE != 'true'
         run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Upload APKs
@@ -88,5 +196,20 @@ jobs:
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: env.IS_RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: GTAVI Radio Subtitles ${{ steps.version.outputs.version }}
+          # 手动触发时把标签指向本次运行的提交（标签已存在时该值被忽略）
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/*.apk
+            dist/*.sha256
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || contains(env.RELEASE_TAG, '-') }}

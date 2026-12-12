@@ -51,6 +51,13 @@ D:\Android\gradle-8.5\bin\gradle.bat assembleDebug assembleRelease --no-daemon
 adb install -r --user 0 app/build/outputs/apk/debug/app-debug.apk
 ```
 
+### 2.4 CI 签名与发布（`.github/workflows/build-apk.yml`）
+- **触发**：push 到 `mychange` / PR → 普通构建（仅 Actions artifact）；push `v*` 标签或手动运行并勾选 `publish_release` → 签名构建并创建/更新 GitHub Release。
+- **签名来源**：4 个仓库 Secret（`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`），运行时解码到 `$RUNNER_TEMP/release.keystore`，`app/build.gradle.kts` 读取 `RELEASE_KEYSTORE_FILE` 等环境变量生成 `release` 签名配置；**四个变量缺失时回退 debug 签名**，本地构建、PR 构建不受影响。
+- **版本号**：发布流程用标签名作 `versionName`（去掉开头的 `v`），并当标签形如 `x.y.z` 时用 `major*10000+minor*100+patch` 推导 `versionCode`（如 `v1.2.3` → `10203`，同一标签可复现）；`app/build.gradle.kts` 通过 `APP_VERSION_NAME` / `APP_VERSION_CODE` 覆盖，普通构建仍使用文件里的默认 `1.1.1` / `3`。
+- **产物**：`GTAVI-Radio-Subtitles-<version>.apk` 及同名 `.sha256`，发布前会用 `apksigner verify` 校验并拒绝 debug 签名。
+- **注意**：历史版本是用 runner 临时生成的 debug keystore 签名的，与正式密钥签名不兼容，老用户升级需要先卸载一次。
+
 ---
 
 ## 3. 二进制数据格式规范
